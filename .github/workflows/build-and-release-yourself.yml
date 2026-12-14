@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: "URL to a decrypted Spotify IPA"
+        description: "URL to a decrypted Spotify IPA (optional if uploaded to input/)"
         default: ""
-        required: true
+        required: false
         type: string
       tweak_url:
-        description: "URL to a prebuilt EeveeSpotify .deb"
+        description: "URL to a prebuilt EeveeSpotify .deb (leave blank to auto-fetch latest)"
         default: ""
-        required: true
+        required: false
         type: string
       upload_method:
         description: "Where to upload the built IPA(s)"
@@ -22,6 +22,11 @@ on:
           - artifacts
           - filebin
           - both
+  push:
+    branches:
+      - Master
+    paths:
+      - 'input/*.ipa'
 
 env:
   THEOS: ${{ github.workspace }}/theos
@@ -43,17 +48,32 @@ jobs:
 
       - uses: levibostian/action-hide-sensitive-inputs@v1
 
-      - name: Download IPA
+      - name: Get IPA (from input/ folder or URL)
         run: |
-          wget "${{ inputs.ipa_url }}" --no-verbose -O ${{ github.workspace }}/spotify.ipa
+          if ls ${{ github.workspace }}/input/*.ipa 1> /dev/null 2>&1; then
+            cp ${{ github.workspace }}/input/*.ipa ${{ github.workspace }}/spotify.ipa
+          elif [ -n "${{ inputs.ipa_url }}" ]; then
+            wget "${{ inputs.ipa_url }}" --no-verbose -O ${{ github.workspace }}/spotify.ipa
+          else
+            echo "::error::No .ipa found in input/ and no ipa_url provided."; exit 1
+          fi
           file_type=$(file --mime-type -b ${{ github.workspace }}/spotify.ipa)
           if [[ "$file_type" != "application/x-ios-app" && "$file_type" != "application/zip" ]]; then
             echo "::error::Not a valid IPA: $file_type"; exit 1
           fi
 
-      - name: Download .deb
+      - name: Get .deb (auto-fetch latest or from URL)
         run: |
-          wget "${{ inputs.tweak_url }}" --no-verbose -O ${{ github.workspace }}/eevee.deb
+          if [ -n "${{ inputs.tweak_url }}" ]; then
+            wget "${{ inputs.tweak_url }}" --no-verbose -O ${{ github.workspace }}/eevee.deb
+          else
+            DEB_URL=$(curl -s https://api.github.com/repos/SideloadLabs/EeveeSpotifyReincarnated/releases/latest | grep -oE 'https://[^"]+iphoneos-arm64\.deb' | head -n 1)
+            if [ -z "$DEB_URL" ]; then
+              DEB_URL=$(curl -s https://api.github.com/repos/${{ github.repository }}/releases/latest | grep -oE 'https://[^"]+iphoneos-arm64\.deb' | head -n 1)
+            fi
+            echo "Downloading latest deb from: $DEB_URL"
+            curl -fsSL "$DEB_URL" -o ${{ github.workspace }}/eevee.deb
+          fi
           file_type=$(file --mime-type -b ${{ github.workspace }}/eevee.deb)
           if [[ "$file_type" != "application/vnd.debian.binary-package" ]]; then
             echo "::error::Not a valid .deb: $file_type"; exit 1
@@ -150,7 +170,7 @@ jobs:
           Tools/alt-icons.sh "$OUT_IPA"
 
       - name: Upload IPA artifact
-        if: ${{ inputs.upload_method == 'artifacts' || inputs.upload_method == 'both' }}
+        if: ${{ github.event_name == 'push' || inputs.upload_method == 'artifacts' || inputs.upload_method == 'both' }}
         uses: actions/upload-artifact@v4
         with:
           name: EeveeSpotify-IPA
@@ -158,6 +178,17 @@ jobs:
             ${{ env.OUT_IPA }}
             ${{ env.PATCHED_OUT }}
           if-no-files-found: error
+
+      - name: Publish IPA to Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-ipa
+          name: Latest Patched Spotify IPA
+          files: |
+            ${{ env.OUT_IPA }}
+            ${{ env.PATCHED_OUT }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload IPA(s) to filebin.net
         if: ${{ inputs.upload_method == 'filebin' || inputs.upload_method == 'both' }}
